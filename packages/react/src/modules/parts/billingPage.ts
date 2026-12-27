@@ -1,6 +1,18 @@
 // The tab the plan offer sends to TensorPass's billing page, opened during the visitor's click.
 
-import { androidBrowserOf, type PlanAccess } from '@tensorpass/aiconnect';
+import { androidBrowserOf, iosBrowserOf, type PlanAccess } from '@tensorpass/aiconnect';
+
+// Whether the page runs in a web view inside an iPhone or iPad app, by its user agent. That of a web view carries
+// neither Safari's `Version/` nor the name of another browser. `iosBrowserOf` knows those names, but answers
+// `safari: false` for them and for a web view alike. So it is asked about the user agent with Safari's tokens added:
+// a web view then passes for Safari, and Chrome, Firefox or Brave still does not. The trade off: an app that sends
+// Safari's user agent keeps the tab, and a home screen web app, or a browser with no `Version/` that `iosBrowserOf`
+// cannot name, opens none.
+function isIosWebView(): boolean {
+  const { userAgent, maxTouchPoints } = navigator;
+  const asSafari = iosBrowserOf(`${userAgent} Version/0 Safari/0`, maxTouchPoints, 'brave' in navigator);
+  return !/\bVersion\//.test(userAgent) && asSafari?.safari === true;
+}
 
 // Opened empty during the click, so the browser lets it open; null where the browser blocks it. Android's
 // WebView opens no window unless its app supports several (`WebSettings.setSupportMultipleWindows`, off by
@@ -9,10 +21,12 @@ import { androidBrowserOf, type PlanAccess } from '@tensorpass/aiconnect';
 // does where the tab is blocked, as `openSignInWindow` in the core package does for a sign in.
 // An app that turns several windows on, as Flutter's webview_flutter does for every WebView it creates,
 // answers `window.open` with a window of its own that the app may never show, or may drop before TensorPass
-// gives the billing address, and the checkout then does nothing. So an Android WebView opens no tab, and the
-// page itself goes to the billing page.
+// gives the billing address, and the checkout then does nothing. On iOS, react-native-webview and
+// webview_flutter by default load the tab's empty address in the page's own web view and answer null, so the page
+// is gone before TensorPass gives the billing address. So a web view opens no tab, and the page itself goes to the
+// billing page.
 function openTab(): Window | null {
-  if (androidBrowserOf(navigator.userAgent, navigator.platform) === 'webview') {
+  if (androidBrowserOf(navigator.userAgent, navigator.platform) === 'webview' || isIosWebView()) {
     return null;
   }
   const opened = window.open('', '_blank');

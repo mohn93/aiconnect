@@ -133,3 +133,75 @@ test('an Android web view that opens windows sends the page itself to the billin
     Object.defineProperty(globalThis, 'navigator', navigator!);
   }
 });
+
+const NAVIGATOR = Object.getOwnPropertyDescriptor(globalThis, 'navigator')!;
+
+afterEach(() => {
+  Object.defineProperty(globalThis, 'navigator', NAVIGATOR);
+});
+
+// A page in the browser of these signals, whose `window.open` answers with `opened` and writes itself in `calls`.
+function pageIn(signals: object, opened: 'tab' | 'blocked') {
+  Object.defineProperty(globalThis, 'navigator', { value: signals, configurable: true });
+  const { calls, shop, tab } = page(opened);
+  shop.open = () => {
+    calls.push('shop.open');
+    return opened === 'tab' ? tab : null;
+  };
+  return { calls, tab };
+}
+
+const webKit = (device: string) => `Mozilla/5.0 (${device}) AppleWebKit/605.1.15 (KHTML, like Gecko)`;
+const IPHONE = webKit('iPhone; CPU iPhone OS 18_7 like Mac OS X');
+const IPAD_AS_MAC = webKit('Macintosh; Intel Mac OS X 10_15_7');
+
+// `window.open` answers null in these web views, after the app replaced the page.
+test('a web view of an iPhone or iPad app sends the page itself to the billing page and opens no tab', async () => {
+  const webViews = [
+    { userAgent: `${IPHONE} Mobile/15E148`, maxTouchPoints: 5 },
+    { userAgent: `${IPHONE} Mobile/24A437 Instagram 459.0.0.32.64 (iPhone13,3; iOS 27_0) Safari/604.1` },
+    { userAgent: `${webKit('iPad; CPU OS 18_7 like Mac OS X')} Mobile/15E148`, maxTouchPoints: 5 },
+    { userAgent: IPAD_AS_MAC, maxTouchPoints: 5 },
+  ];
+  for (const signals of webViews) {
+    const { calls } = pageIn(signals, 'blocked');
+    const { access, reply } = billing(calls);
+    const opening = openBillingPage(access, 'pro');
+    reply.resolve(BILLING);
+    await opening;
+    assert.deepEqual(calls, ['billingPage pro', `shop.assign ${BILLING}`], signals.userAgent);
+  }
+});
+
+test('in a web view of an iPhone app, a failed billing read leaves the shop open', async () => {
+  const { calls } = pageIn({ userAgent: `${IPHONE} Mobile/15E148`, maxTouchPoints: 5 }, 'blocked');
+  const { access, reply } = billing(calls);
+  const opening = openBillingPage(access, 'pro');
+  reply.reject(new Error('offline'));
+  await assert.rejects(opening, /offline/);
+  assert.deepEqual(calls, ['billingPage pro'], 'the shop is neither replaced nor sent anywhere');
+});
+
+test('a browser on an iPhone, an iPad or a Mac keeps its billing tab', async () => {
+  const safari = 'Version/26.0 Mobile/15E148 Safari/604.1';
+  const browsers = [
+    { userAgent: `${IPHONE} ${safari}`, maxTouchPoints: 5 },
+    { userAgent: `${IPAD_AS_MAC} Version/26.0 Safari/605.1.15`, maxTouchPoints: 5 },
+    { userAgent: `${IPAD_AS_MAC} Version/26.0 Safari/605.1.15`, maxTouchPoints: 0 },
+    { userAgent: IPAD_AS_MAC, maxTouchPoints: 0 },
+    { userAgent: `${IPHONE} CriOS/150.0.7871.51 Mobile/15E148 Safari/604.1`, maxTouchPoints: 5 },
+    { userAgent: `${IPHONE} FxiOS/150.0 Mobile/15E148 Safari/604.1`, maxTouchPoints: 5 },
+    { userAgent: `${IPHONE} EdgiOS/150.0.0.0 Mobile/15E148 Safari/604.1`, maxTouchPoints: 5 },
+    { userAgent: `${IPHONE} ${safari} Brave`, maxTouchPoints: 5 },
+    { userAgent: `${IPHONE} Mobile/15E148`, maxTouchPoints: 5, brave: {} },
+  ];
+  for (const signals of browsers) {
+    const { calls, tab } = pageIn(signals, 'tab');
+    const { access, reply } = billing(calls);
+    const opening = openBillingPage(access, 'pro');
+    reply.resolve(BILLING);
+    await opening;
+    assert.deepEqual(calls, ['shop.open', 'tab.opener=null', 'billingPage pro'], signals.userAgent);
+    assert.equal(tab.location.href, BILLING);
+  }
+});
